@@ -2,6 +2,8 @@
 
 [![MCP demo CI](https://github.com/Realcryptoplato/media-gateway-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/Realcryptoplato/media-gateway-mcp/actions/workflows/ci.yml)
 
+**v0.2: durable leases, outcome reconciliation and content-free audit events.**
+
 **A small offline MCP reference implementation for asynchronous, interchangeable media jobs.**
 
 This is an AI-assisted software engineering portfolio project, designed around reproducible implementation and verification.
@@ -20,9 +22,9 @@ This public example renders **original geometric SVG storyboards** and, optional
 
 ```mermaid
 flowchart LR
-  C[MCP client] -->|stdio, fixed tenant| M[Four MCP tools]
+  C[MCP client] -->|stdio, fixed tenant| M[Six MCP tools]
   M --> Q[(SQLite job queue)]
-  Q -->|Atomic claim| W[Background worker]
+  Q -->|Atomic fenced lease| W[Background worker]
   W --> A[Host-selected adapter interface]
   A --> S[Offline SVG storyboard]
   A --> F[Optional local silent FFmpeg motion]
@@ -30,9 +32,13 @@ flowchart LR
   F --> O
   O -->|SHA-256 readback| M
   W -->|Completion receipt| Q
+  Q --> L[Append-only lifecycle events]
+  L --> M
+  Q -->|Expired lease| U[Uncertain outcome]
+  U --> H[Host-only reconciliation]
 ```
 
-The job and request identities are durable. A duplicate request with unchanged input returns the original job ID; a reused ID with changed input is rejected. SQLite transactions protect claims and idempotency even when multiple sessions connect. Each MCP process has one background worker that only claims jobs for its explicitly enabled adapters. No claim is automatically retried after an interrupted run.
+The job and request identities are durable. A duplicate request with unchanged input returns the original job ID; a reused ID with changed input is rejected. SQLite transactions protect claims and idempotency even when multiple sessions connect. Each MCP process has one background worker that only claims jobs for its explicitly enabled adapters. A non-renewing 90-second lease fences each claim; a stale worker cannot commit a result. No claim is automatically retried after an interrupted run.
 
 ### Run locally
 
@@ -78,6 +84,8 @@ For an MCP client that supports stdio servers, use this configuration as a templ
 | media_status | Return the state of a job for this server's fixed tenant. |
 | media_result | Return receipt and relative local artifact directory after SHA-256 readback. |
 | cancel_media | Cancel queued jobs; no deletion or interruption of running jobs. |
+| media_metrics | Return only aggregate queue and audit counts for the fixed tenant. |
+| media_events | Return one owned job's bounded content-free lifecycle history. |
 
 Example request (the argument to submit_media is an object containing request):
 
@@ -94,6 +102,64 @@ Example request (the argument to submit_media is an object containing request):
 }
 ```
 
+## Reliability: when an outcome is uncertain
+
+```mermaid
+stateDiagram-v2
+    [*] --> queued
+    queued --> running: Atomic claim + private lease token
+    queued --> cancelled: Cancel requested
+    running --> complete: Fenced commit
+    running --> failed: Known local failure
+    running --> uncertain: Expiry or ambiguous commit
+    uncertain --> complete: Operator adopts verified artifacts
+    uncertain --> failed: Operator closes reviewed outcome
+```
+
+A lease is a bounded ownership claim, not a promise of exactly-once execution. SQLite serializes state transitions; the worker checks its private token and expiry before publishing a newly staged artifact directory and recording a completion. The directory includes an immutable receipt bound to the job ID, adapter, request digest, exact artifact names, byte counts and SHA-256 digests. The database write transaction fences competing transitions during the directory rename. If the process exits between the filesystem rename and database commit, the job remains unresolved. The next poll/claim detects expiry and moves it to **uncertain**, never back to queued.
+
+Example: a client reconnects after a worker interruption. The original request ID is still bound to the same job:
+
+```json
+{"job_id":"0123456789abcdef0123456789abcdef","state":"uncertain","duplicate":true}
+```
+
+The operator can inspect the uncertain job from the host, without an MCP tool capable of overriding the queue:
+
+```bash
+python -m media_gateway_demo --state .demo-state --tenant demo --reconcile JOB_ID
+```
+
+Replace JOB_ID with the actual job ID. Inspection checks whether a fully finalized receipt and its exact artifacts can be verified. Once the operator has confirmed the prior worker is stopped and reviewed its outcome:
+
+```bash
+# Adopt a verified finalized result, without rendering again:
+python -m media_gateway_demo --state .demo-state --tenant demo --reconcile JOB_ID --action adopt --confirm-stopped
+
+# Or close a reviewed outcome if no valid final receipt exists:
+python -m media_gateway_demo --state .demo-state --tenant demo --reconcile JOB_ID --action close-failed --confirm-stopped
+```
+
+Invalid, incomplete or tampered artifacts cannot be adopted. Closing an unresolved outcome does not delete artifacts or authorize a repeat; the request ID remains bound to its final record. The confirmation flag is an operator attestation, not proof that an arbitrary external process stopped. Neither reconciliation action is exposed as an MCP tool. An uncertain job consumes an active queue slot until reconciled.
+
+### Bounded content-free observability
+
+The audit log appends only committed lifecycle transitions, not polls or repeated requests. It records time, transition kind and old/new state, never title, caption, request payload, lease token or another tenant's job IDs. The tenant job cap and finite state machine bound log growth; SQLite triggers prevent ordinary updates and deletes. It is not a tamper-proof external audit system. Event indexes exposed to callers are local to the job, not global database sequence numbers.
+
+An example metrics response after one job completed and one worker lease expired:
+
+```json
+{
+  "jobs": {"queued":0,"running":0,"uncertain":1,"complete":1,"failed":0,"cancelled":0},
+  "total_jobs":2,
+  "active_slots_used":1,
+  "active_slot_limit":5,
+  "audit_events":6
+}
+```
+
+The included regression tests exercise simultaneous claims, wrong/stale lease tokens, a separately exiting worker process, MCP reconnect into uncertain state, verified-receipt adoption and tamper refusal. A v0.1 schema upgrade adds lease/event columns; legacy running jobs with no lease become uncertain (not retried), and existing completed receipts remain readable.
+
 ## Adapter boundary
 
 The Python Adapter protocol is intentionally small: a trusted host passes a validated typed request and receives a bounded mapping of named byte artifacts. The SVG adapter produces deterministic graphics with no external assets and escapes request text before writing XML. The optional FFmpeg adapter demonstrates interchangeable local video rendering with fixed procedural filters, bounded outputs and subprocess timeouts. Exact encoded bytes may differ by FFmpeg build; no cross-platform bit-for-bit reproducibility is claimed.
@@ -105,7 +171,7 @@ A real media system can preserve pre-existing production tooling behind a separa
 - No arbitrary shell execution, input paths, unbounded media requests or automatic cloud fallback. Bounded fields, output names, artifact sizes, job count and outstanding queue depth.
 - Manifest hash and tenant-scoped job IDs enforce request idempotency and read isolation. The server's tenant is set by the trusted launcher, not a tool argument.
 - Artifact staging uses private local directories and verifies output integrity at readback. The host filesystem and adapter implementation must be trusted. This is **logical tenant isolation**, not an authentication boundary between hostile users on one OS account.
-- The demo is file-based, local and small. There is no production authentication, sandbox isolation, distributed worker lease, provider cost accounting, speech-aligned captioning, media rights review, or public release workflow. Interrupted running jobs remain visible for operator reconciliation rather than being silently re-executed. A real deployment needs an authenticated control plane, durable leases, workflow-specific validation and an independent release gate.
+- This is a small, file-based local demo. Production authentication, sandboxing, distributed scheduling, cost accounting, speech-aligned captions, rights review and public release are outside its scope. Workers use the local wall clock and a fixed 90-second ownership period longer than the included subprocess timeouts. There is no heartbeat or cross-host coordination. The tests demonstrate process interruption, not power-loss durability or distributed consensus. The filesystem and SQLite commits are deliberately reconciled rather than presented as a distributed transaction. A real deployment needs authenticated operators, renewable worker ownership, resource scheduling, workflow-specific validation and an independent release gate.
 
 ## Tests
 
@@ -113,9 +179,9 @@ A real media system can preserve pre-existing production tooling behind a separa
 python -m unittest discover -s tests -v
 ```
 
-The 17 tests cover asynchronous completion, duplicate/reconnect semantics, transactional concurrent submissions, conflicting IDs, cross-tenant access, queue limits, queued cancellation, path/command rejection, XML escaping, artifact tampering/symlinks, interrupted-job semantics, adapter failure, an actual MCP stdio session with a reconnect and a second tenant, fail-closed optional initialization, enabled-adapter queue isolation, and an optional real stdio motion job (skipped when FFmpeg or libx264 is unavailable). The motion test independently checks exactly 60 frames, 2.5 seconds, no audio, and different decoded frames.
+The 28 tests cover asynchronous completion, duplicate/reconnect semantics, transactional concurrent submissions, conflicting IDs, cross-tenant access, queue limits, queued cancellation, path/command rejection, XML escaping, artifact tampering/symlinks, interrupted-job semantics, adapter failure, an actual MCP stdio session with a reconnect and a second tenant, fail-closed optional initialization, enabled-adapter queue isolation, and an optional real stdio motion job (skipped when FFmpeg or libx264 is unavailable). The motion test independently checks exactly 60 frames, 2.5 seconds, no audio, and different decoded frames. Lease tests cover duplicate claims, fencing, explicit reconciliation, append-only audit, migration and actual process interruption followed by a real MCP reconnect and host-only CLI reconciliation.
 
-Verified locally on macOS (Python 3.14), and with clean dependency installs on standard GitHub-hosted Ubuntu runners (Python 3.11 and 3.14). Both CI jobs passed the full 17-test suite, including real MCP stdio and FFmpeg motion, and completed both demo clients. No provider credentials or paid services are used. Other platforms are not yet verified.
+v0.2 was verified locally on macOS (Python 3.14) using the pinned MCP/Pydantic dependencies and FFmpeg with libx264. The repository CI uses clean installations on standard GitHub-hosted Ubuntu runners (Python 3.11 and 3.14), exercising the full suite and both examples. See the workflow status above for the current revision. Earlier v0.1 passed both CI environments. Other platforms are not independently verified.
 
 ## Repository layout
 

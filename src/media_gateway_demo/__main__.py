@@ -1,6 +1,7 @@
 """Fixed-tenant stdio MCP server; local background worker."""
 from __future__ import annotations
 import argparse
+import json
 import os
 from pathlib import Path
 import threading
@@ -15,6 +16,10 @@ def main() -> None:
     parser.add_argument("--state", type=Path, default=Path(".demo-state"))
     parser.add_argument("--tenant", default="demo")
     parser.add_argument("--enable-motion", action="store_true", help="Enable optional local FFmpeg adapter")
+    parser.add_argument("--reconcile", metavar="JOB_ID", help="Operator-only reconciliation; do not start MCP")
+    parser.add_argument("--action", choices=["inspect","adopt","close-failed"], default="inspect")
+    parser.add_argument("--confirm-stopped", action="store_true",
+                        help="Operator attests the previous worker has stopped and its outcome was reviewed")
     args = parser.parse_args()
     os.umask(0o077)
     adapters = {"synthetic_storyboard": SyntheticStoryboard()}
@@ -26,6 +31,12 @@ def main() -> None:
     store = JobStore(args.state, adapters)
     tenant = args.tenant
     store.validate_tenant(tenant)
+    if args.reconcile:
+        try:
+            print(json.dumps(store.reconcile(tenant,args.reconcile,args.action,args.confirm_stopped),indent=2))
+        except ValueError as exc:
+            parser.error(str(exc))
+        return
     app = FastMCP("Offline Media Gateway Demo")
 
     @app.tool()
@@ -47,6 +58,16 @@ def main() -> None:
     def cancel_media(job_id: str) -> dict:
         """Cancel a queued job. Never deletes artifacts or interrupts active execution."""
         return store.cancel(tenant, job_id)
+
+    @app.tool()
+    def media_metrics() -> dict:
+        """Return bounded aggregate queue counts for this tenant, with no job content."""
+        return store.metrics(tenant)
+
+    @app.tool()
+    def media_events(job_id: str) -> dict:
+        """Return content-free lifecycle transitions for this tenant's job."""
+        return store.events(tenant, job_id)
 
     stop = threading.Event()
     def loop():

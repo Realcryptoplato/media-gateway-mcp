@@ -1,6 +1,7 @@
 """Real stdio MCP integration over a disposable state directory."""
 import asyncio
 import json
+import os
 from pathlib import Path
 import sys
 import shutil
@@ -28,7 +29,7 @@ class MCPTests(unittest.IsolatedAsyncioTestCase):
                 async with ClientSession(r,w) as s:
                     await s.initialize()
                     self.assertEqual({t.name for t in (await s.list_tools()).tools},
-                                     {"submit_media","media_status","media_result","cancel_media"})
+                                     {"submit_media","media_status","media_result","cancel_media","media_metrics","media_events"})
                     one = await call(s,"submit_media",{"request":request})
                     jid = one["job_id"]
                     for _ in range(50):
@@ -38,6 +39,12 @@ class MCPTests(unittest.IsolatedAsyncioTestCase):
                         await asyncio.sleep(.05)
                     self.assertEqual(status["state"],"complete")
                     result = await call(s,"media_result",{"job_id":jid})
+                    metrics = await call(s,"media_metrics",{})
+                    self.assertEqual(metrics["jobs"]["complete"],1)
+                    events = await call(s,"media_events",{"job_id":jid})
+                    self.assertEqual([e["kind"] for e in events["events"]],["submitted","claimed","completed"])
+                    self.assertNotIn(request["title"],json.dumps(events))
+                    self.assertNotIn("lease_token",json.dumps(events))
                     self.assertTrue((Path(tmp)/result["artifact_directory"]/"storyboard.svg").is_file())
             async with stdio_client(params("alpha")) as (r,w):
                 async with ClientSession(r,w) as s:
@@ -112,3 +119,42 @@ class MCPTests(unittest.IsolatedAsyncioTestCase):
                     denied=await session.call_tool("media_result",{"job_id":jid})
                     self.assertTrue(denied.isError)
                     self.assertIn("job not found",str(denied.content))
+
+    async def test_interrupted_worker_reconnect_and_operator_cli(self):
+        from media_gateway_demo.core import JobStore, Request
+        with tempfile.TemporaryDirectory() as tmp:
+            request={"request_id":"interrupt-01","title":"Synthetic crash sample","caption":"No external data"}
+            jid=JobStore(Path(tmp)).submit("alpha",Request(**request))["job_id"]
+            source=str(Path(__file__).resolve().parents[1]/"src")
+            env=dict(os.environ,PYTHONPATH=source)
+            code=("import os,sys; from pathlib import Path; from media_gateway_demo.core import JobStore; "
+                  "assert JobStore(Path(sys.argv[1]),lease_seconds=1).claim(now=100); os._exit(9)")
+            worker=subprocess.run([sys.executable,"-c",code,tmp],env=env,capture_output=True,timeout=10)
+            self.assertEqual(worker.returncode,9)
+            args=["-m","media_gateway_demo","--state",tmp,"--tenant","alpha"]
+            params=StdioServerParameters(command=sys.executable,args=args,env={"PYTHONPATH":source})
+            async with stdio_client(params) as (r,w):
+                async with ClientSession(r,w) as session:
+                    await session.initialize()
+                    async def call(name,args):
+                        result=await session.call_tool(name,args)
+                        self.assertFalse(result.isError,result.content)
+                        return result.structuredContent or json.loads(result.content[0].text)
+                    status=await call("media_status",{"job_id":jid})
+                    self.assertEqual(status["state"],"uncertain")
+                    duplicate=await call("submit_media",{"request":request})
+                    self.assertEqual(duplicate["job_id"],jid)
+                    self.assertTrue(duplicate["duplicate"])
+                    self.assertEqual((await call("media_metrics",{}))["jobs"]["uncertain"],1)
+                    events=await call("media_events",{"job_id":jid})
+                    self.assertEqual([e["kind"] for e in events["events"]],["submitted","claimed","lease_expired"])
+                    self.assertNotIn(request["title"],json.dumps(events))
+                    self.assertNotIn("reconcile",{t.name for t in (await session.list_tools()).tools})
+            cli=[sys.executable,*args,"--reconcile",jid]
+            inspect=json.loads(subprocess.check_output(cli,env=env,timeout=10))
+            self.assertFalse(inspect["verified_final_artifacts"])
+            denied=subprocess.run(cli+["--action","close-failed"],env=env,capture_output=True,timeout=10)
+            self.assertNotEqual(denied.returncode,0)
+            closed=json.loads(subprocess.check_output(cli+["--action","close-failed","--confirm-stopped"],env=env,timeout=10))
+            self.assertEqual(closed["state"],"failed")
+            self.assertEqual(JobStore(Path(tmp)).submit("alpha",Request(**request))["state"],"failed")

@@ -35,6 +35,8 @@ async def main():
                 if status["state"] == "complete":
                     result = await call("media_result",{"job_id":jid})
                     print(json.dumps(result,indent=2))
+                    print("Metrics:",json.dumps(await call("media_metrics",{})))
+                    print("Lifecycle:",json.dumps(await call("media_events",{"job_id":jid})))
                     print("Artifact directory:", root/result["artifact_directory"])
                     return
                 if status["state"] not in ("queued","running"):

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "media-gateway-demo"
-version = "0.1.0"
+version = "0.2.0"
 description = "An offline, tenant-scoped, asynchronous media-job MCP reference implementation."
 requires-python = ">=3.11"
 dependencies = ["mcp==1.30.0", "pydantic==2.14.4"]
