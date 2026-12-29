@@ -1,6 +1,10 @@
 # Media Gateway Demo
 
+[![MCP demo CI](https://github.com/Realcryptoplato/media-gateway-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/Realcryptoplato/media-gateway-mcp/actions/workflows/ci.yml)
+
 **A small offline MCP reference implementation for asynchronous, interchangeable media jobs.**
+
+This is an AI-assisted software engineering portfolio project, designed around reproducible implementation and verification.
 
 An agent submits a bounded request, receives a stable job ID, polls progress and retrieves a checksum-verified artifact receipt. A trusted host chooses the rendering adapter; the calling agent cannot pass commands, arbitrary filesystem paths, provider credentials or executable code.
 
@@ -111,7 +115,7 @@ python -m unittest discover -s tests -v
 
 The 17 tests cover asynchronous completion, duplicate/reconnect semantics, transactional concurrent submissions, conflicting IDs, cross-tenant access, queue limits, queued cancellation, path/command rejection, XML escaping, artifact tampering/symlinks, interrupted-job semantics, adapter failure, an actual MCP stdio session with a reconnect and a second tenant, fail-closed optional initialization, enabled-adapter queue isolation, and an optional real stdio motion job (skipped when FFmpeg or libx264 is unavailable). The motion test independently checks exactly 60 frames, 2.5 seconds, no audio, and different decoded frames.
 
-Verified in an existing local Python 3.14 environment with the pinned MCP and Pydantic versions, and locally installed FFmpeg with libx264. Clean-environment dependency installation, other Python versions and other platforms have not been independently tested.
+Verified locally on macOS (Python 3.14), and with clean dependency installs on standard GitHub-hosted Ubuntu runners (Python 3.11 and 3.14). Both CI jobs passed the full 17-test suite, including real MCP stdio and FFmpeg motion, and completed both demo clients. No provider credentials or paid services are used. Other platforms are not yet verified.
 
 ## Repository layout
 
