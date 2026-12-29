@@ -1,14 +1,19 @@
 """Fixed-tenant stdio MCP server; local background worker."""
 from __future__ import annotations
 import argparse
+import base64
 import json
 import os
 from pathlib import Path
 import threading
+from typing import Annotated, Literal
 
 from mcp.server.fastmcp import FastMCP
+from mcp.types import AudioContent, CallToolResult, TextContent
+from pydantic import Field
 from .core import JobStore, Request, SyntheticStoryboard
 from .motion import SyntheticMotion
+from .discovery import capabilities, fixture_catalog, fetch_fixture
 
 
 def main() -> None:
@@ -40,8 +45,28 @@ def main() -> None:
     app = FastMCP("Offline Media Gateway Demo")
 
     @app.tool()
+    def media_capabilities() -> dict:
+        """Discover the actually enabled offline demo adapters, defaults, and unavailable future production/provider/TTS features. Read-only; no network or provider calls."""
+        return capabilities(adapters)
+
+    @app.tool()
+    def voice_catalog() -> dict:
+        """List one generic synthetic silence transport fixture. No actual voices, synthesis, provider listing, user audio or production capability."""
+        return fixture_catalog()
+
+    @app.tool(structured_output=False)
+    def voice_sample(sample_id: Annotated[Literal["silent_pcm_demo"], Field(description="Exact public fixture ID from voice_catalog; no custom text, voice or file path.")]) -> CallToolResult:
+        """Return the fixed original silent PCM WAV as MCP AudioContent and exact metadata. This tests transport only, not a real voice audition or TTS."""
+        metadata, data = fetch_fixture(sample_id)
+        return CallToolResult(
+            content=[TextContent(type="text", text=json.dumps(metadata)),
+                     AudioContent(type="audio", mimeType="audio/wav", data=base64.b64encode(data).decode("ascii"))],
+            structuredContent=metadata,
+        )
+
+    @app.tool()
     def submit_media(request: Request) -> dict:
-        """Queue an enabled bounded synthetic media adapter; stable request_id is idempotent."""
+        """Call media_capabilities to discover launcher-enabled adapters. Queue a bounded offline synthetic media adapter; stable request_id is idempotent."""
         return store.submit(tenant, request)
 
     @app.tool()

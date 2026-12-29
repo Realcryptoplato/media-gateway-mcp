@@ -29,7 +29,7 @@ class MCPTests(unittest.IsolatedAsyncioTestCase):
                 async with ClientSession(r,w) as s:
                     await s.initialize()
                     self.assertEqual({t.name for t in (await s.list_tools()).tools},
-                                     {"submit_media","media_status","media_result","cancel_media","media_metrics","media_events"})
+                                     {"submit_media","media_status","media_result","cancel_media","media_metrics","media_events","media_capabilities","voice_catalog","voice_sample"})
                     one = await call(s,"submit_media",{"request":request})
                     jid = one["job_id"]
                     for _ in range(50):

@@ -25,12 +25,12 @@ ARTIFACT_NAME = re.compile(r"^[a-zA-Z0-9_-]{1,48}\.(?:svg|json|mp4)$")
 
 class Request(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
-    request_id: str = Field(pattern=r"^[a-zA-Z0-9_-]{1,64}$")
-    title: str = Field(min_length=1, max_length=80)
-    caption: str = Field(min_length=1, max_length=120)
-    adapter: Literal["synthetic_storyboard", "synthetic_motion"] = "synthetic_storyboard"
-    aspect: Literal["landscape", "portrait"] = "landscape"
-    palette: Literal["dawn", "ocean"] = "dawn"
+    request_id: str = Field(pattern=r"^[a-zA-Z0-9_-]{1,64}$", description="Stable request ID for exact idempotent requests; 1–64 safe characters.")
+    title: str = Field(min_length=1, max_length=80, description="Demo title, 1–80 characters; escaped as metadata.")
+    caption: str = Field(min_length=1, max_length=120, description="Demo caption, 1–120 characters; escaped as metadata.")
+    adapter: Literal["synthetic_storyboard", "synthetic_motion"] = Field(default="synthetic_storyboard", description="Offline storyboard default or host-enabled procedural silent motion. Discover enabled adapters first.")
+    aspect: Literal["landscape", "portrait"] = Field(default="landscape", description="Output framing, landscape default or portrait.")
+    palette: Literal["dawn", "ocean"] = Field(default="dawn", description="Procedural color palette, dawn default or ocean.")
 
     @field_validator("title", "caption")
     @classmethod
