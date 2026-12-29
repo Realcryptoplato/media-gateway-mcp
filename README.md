@@ -189,3 +189,7 @@ v0.2 was verified locally on macOS (Python 3.14) using the pinned MCP/Pydantic d
 - tests/: core behavior and real stdio integration tests.
 - examples/: synthetic request and demonstration client.
 - docs/: original generated demo storyboard, short silent motion sample and decoded preview still.
+
+## License
+
+The original code and demonstration materials in this public repository are available under the [MIT License](LICENSE). Third-party dependencies retain their own licenses. This license does not grant rights to separate private production code, data, credentials, or services.
