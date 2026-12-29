@@ -1,0 +1,114 @@
+"""Real stdio MCP integration over a disposable state directory."""
+import asyncio
+import json
+from pathlib import Path
+import sys
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+from mcp import ClientSession, StdioServerParameters
+from mcp.client.stdio import stdio_client
+
+
+class MCPTests(unittest.IsolatedAsyncioTestCase):
+    async def test_real_stdio(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            request = {"request_id": "mcp-01", "title": "Quiet hills", "caption": "A synthetic example"}
+            def params(tenant):
+                return StdioServerParameters(command=sys.executable, args=[
+                    "-m","media_gateway_demo","--state",tmp,"--tenant",tenant],
+                    env={"PYTHONPATH":str(Path(__file__).resolve().parents[1]/"src")})
+            async def call(session,name,args):
+                result = await session.call_tool(name,args)
+                self.assertFalse(result.isError,result.content)
+                return result.structuredContent or json.loads(result.content[0].text)
+            async with stdio_client(params("alpha")) as (r,w):
+                async with ClientSession(r,w) as s:
+                    await s.initialize()
+                    self.assertEqual({t.name for t in (await s.list_tools()).tools},
+                                     {"submit_media","media_status","media_result","cancel_media"})
+                    one = await call(s,"submit_media",{"request":request})
+                    jid = one["job_id"]
+                    for _ in range(50):
+                        status = await call(s,"media_status",{"job_id":jid})
+                        if status["state"] == "complete":
+                            break
+                        await asyncio.sleep(.05)
+                    self.assertEqual(status["state"],"complete")
+                    result = await call(s,"media_result",{"job_id":jid})
+                    self.assertTrue((Path(tmp)/result["artifact_directory"]/"storyboard.svg").is_file())
+            async with stdio_client(params("alpha")) as (r,w):
+                async with ClientSession(r,w) as s:
+                    await s.initialize()
+                    duplicate = await call(s,"submit_media",{"request":request})
+                    self.assertEqual(duplicate["job_id"],jid)
+                    self.assertTrue(duplicate["duplicate"])
+            async with stdio_client(params("beta")) as (r,w):
+                async with ClientSession(r,w) as s:
+                    await s.initialize()
+                    denied = await s.call_tool("media_result",{"job_id":jid})
+                    self.assertTrue(denied.isError)
+                    self.assertIn("job not found",str(denied.content))
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"),"optional FFmpeg not installed")
+    async def test_real_stdio_motion(self):
+        encoders = subprocess.run(["ffmpeg","-hide_banner","-encoders"],capture_output=True,text=True,timeout=10)
+        if "libx264" not in encoders.stdout:
+            self.skipTest("FFmpeg libx264 encoder not available")
+        with tempfile.TemporaryDirectory() as tmp:
+            request={"request_id":"motion-01","title":"Moving square","caption":"Original geometry","adapter":"synthetic_motion"}
+            def params(tenant,enable):
+                args=["-m","media_gateway_demo","--state",tmp,"--tenant",tenant]
+                if enable:
+                    args.append("--enable-motion")
+                return StdioServerParameters(command=sys.executable,args=args,
+                    env={"PYTHONPATH":str(Path(__file__).resolve().parents[1]/"src")})
+            async def call(session,name,args):
+                result=await session.call_tool(name,args)
+                self.assertFalse(result.isError,result.content)
+                return result.structuredContent or json.loads(result.content[0].text)
+            async with stdio_client(params("alpha",False)) as (r,w):
+                async with ClientSession(r,w) as session:
+                    await session.initialize()
+                    denied=await session.call_tool("submit_media",{"request":request})
+                    self.assertTrue(denied.isError)
+                    self.assertIn("not enabled",str(denied.content))
+            async with stdio_client(params("alpha",True)) as (r,w):
+                async with ClientSession(r,w) as session:
+                    await session.initialize()
+                    first=await call(session,"submit_media",{"request":request})
+                    jid=first["job_id"]
+                    duplicate=await call(session,"submit_media",{"request":request})
+                    self.assertTrue(duplicate["duplicate"])
+                    self.assertEqual(duplicate["job_id"],jid)
+                    for _ in range(100):
+                        status=await call(session,"media_status",{"job_id":jid})
+                        if status["state"]=="complete":
+                            break
+                        self.assertIn(status["state"],("queued","running"))
+                        await asyncio.sleep(.05)
+                    self.assertEqual(status["state"],"complete")
+                    receipt=await call(session,"media_result",{"job_id":jid})
+                    path=Path(tmp)/receipt["artifact_directory"]/"motion.mp4"
+                    info=json.loads(subprocess.check_output(["ffprobe","-v","error","-count_frames",
+                        "-show_entries","stream=codec_type,codec_name,width,height,nb_read_frames:format=duration",
+                        "-of","json",str(path)]))
+                    self.assertEqual(len(info["streams"]),1)
+                    v=info["streams"][0]
+                    self.assertEqual((v["codec_type"],v["codec_name"],v["width"],v["height"],v["nb_read_frames"]),
+                                     ("video","h264",320,180,"60"))
+                    self.assertAlmostEqual(float(info["format"]["duration"]),2.5,places=2)
+                    # Independently confirm motion instead of a repeated still.
+                    hashes=[]
+                    for timestamp in ("0.2","2.2"):
+                        hashes.append(subprocess.check_output(["ffmpeg","-nostdin","-v","error","-ss",timestamp,
+                                       "-i",str(path),"-frames:v","1","-f","hash","-hash","sha256","-"]))
+                    self.assertNotEqual(*hashes)
+            async with stdio_client(params("beta",True)) as (r,w):
+                async with ClientSession(r,w) as session:
+                    await session.initialize()
+                    denied=await session.call_tool("media_result",{"job_id":jid})
+                    self.assertTrue(denied.isError)
+                    self.assertIn("job not found",str(denied.content))
