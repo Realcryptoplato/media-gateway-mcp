@@ -2,6 +2,8 @@
 
 [![MCP demo CI](https://github.com/Realcryptoplato/media-gateway-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/Realcryptoplato/media-gateway-mcp/actions/workflows/ci.yml)
 
+**Discovery and fixture-audition extension (v0.2 reference): inspect actual enabled adapters, unavailable features and exact generic audio transport.**
+
 **v0.2: durable leases, outcome reconciliation and content-free audit events.**
 
 **A small offline MCP reference implementation for asynchronous, interchangeable media jobs.**
@@ -22,7 +24,7 @@ This public example renders **original geometric SVG storyboards** and, optional
 
 ```mermaid
 flowchart LR
-  C[MCP client] -->|stdio, fixed tenant| M[Six MCP tools]
+  C[MCP client] -->|stdio, fixed tenant| M[Nine MCP tools]
   M --> Q[(SQLite job queue)]
   Q -->|Atomic fenced lease| W[Background worker]
   W --> A[Host-selected adapter interface]
@@ -86,6 +88,9 @@ For an MCP client that supports stdio servers, use this configuration as a templ
 | cancel_media | Cancel queued jobs; no deletion or interruption of running jobs. |
 | media_metrics | Return only aggregate queue and audit counts for the fixed tenant. |
 | media_events | Return one owned job's bounded content-free lifecycle history. |
+| media_capabilities | Report actual launcher-enabled offline adapters, defaults and explicitly unavailable features. |
+| voice_catalog | Discover one generic synthetic silence transport fixture; no actual voices or TTS. |
+| voice_sample | Return checksum-verified MCP AudioContent for the exact fixed silence fixture; no generation or input path. |
 
 Example request (the argument to submit_media is an object containing request):
 
@@ -101,6 +106,20 @@ Example request (the argument to submit_media is an object containing request):
   }
 }
 ```
+
+## Offline capability and audio-transport discovery
+
+A visible request schema is not proof that an adapter is enabled. Call media_capabilities to inspect the trusted launcher's actual adapter selection, then pass a stable request ID. The optional motion adapter is disabled unless the launcher successfully enables it. Request fields include descriptions, defaults and bounds in MCP tools/list.
+
+The generic voice_catalog and voice_sample tools demonstrate the shape of a future read-only voice/audition interface using **one fixed half-second PCM silence fixture**. It is not a voice, narration, recording, TTS output, music or a production audition. There are zero actual voices; no provider listings, credentials, billing or synthesis. The fixed public fixture contains no tenant data and is identical across demo callers. A caller cannot pass text, model choices or file paths to the fixture tool.
+
+The response carries standard MCP AudioContent (audio/wav base64) and exact byte count/SHA-256 metadata. Compatible clients can play an audio content item; UI playback is client-specific. This particular transport fixture is deliberately silent, so it is a checksum/transport demonstration rather than an audible voice sample. Run the actual SDK example:
+
+~~~bash
+python examples/discovery_client.py
+~~~
+
+The client verifies exact bytes in memory; no actual fixture audio asset is committed and no provider is contacted. The demo's capability catalog explicitly marks synthesis, hosted generation, ambient/music generation and publishing unavailable.
 
 ## Reliability: when an outcome is uncertain
 
@@ -179,9 +198,9 @@ A real media system can preserve pre-existing production tooling behind a separa
 python -m unittest discover -s tests -v
 ```
 
-The 28 tests cover asynchronous completion, duplicate/reconnect semantics, transactional concurrent submissions, conflicting IDs, cross-tenant access, queue limits, queued cancellation, path/command rejection, XML escaping, artifact tampering/symlinks, interrupted-job semantics, adapter failure, an actual MCP stdio session with a reconnect and a second tenant, fail-closed optional initialization, enabled-adapter queue isolation, and an optional real stdio motion job (skipped when FFmpeg or libx264 is unavailable). The motion test independently checks exactly 60 frames, 2.5 seconds, no audio, and different decoded frames. Lease tests cover duplicate claims, fencing, explicit reconciliation, append-only audit, migration and actual process interruption followed by a real MCP reconnect and host-only CLI reconciliation.
+The original 28 tests plus discovery regression tests cover asynchronous completion, duplicate/reconnect semantics, transactional concurrent submissions, conflicting IDs, cross-tenant access, queue limits, queued cancellation, path/command rejection, XML escaping, artifact tampering/symlinks, interrupted-job semantics, adapter failure, an actual MCP stdio session with a reconnect and a second tenant, fail-closed optional initialization, enabled-adapter queue isolation, and an optional real stdio motion job (skipped when FFmpeg or libx264 is unavailable). The motion test independently checks exactly 60 frames, 2.5 seconds, no audio, and different decoded frames. Lease tests cover duplicate claims, fencing, explicit reconciliation, append-only audit, migration and actual process interruption followed by a real MCP reconnect and host-only CLI reconciliation.
 
-v0.2 was verified locally on macOS (Python 3.14) using the pinned MCP/Pydantic dependencies and FFmpeg with libx264. The repository CI uses clean installations on standard GitHub-hosted Ubuntu runners (Python 3.11 and 3.14), exercising the full suite and both examples. See the workflow status above for the current revision. Earlier v0.1 passed both CI environments. Other platforms are not independently verified.
+v0.2 was verified locally on macOS (Python 3.14) using the pinned MCP/Pydantic dependencies and FFmpeg with libx264. The repository CI uses clean installations on standard GitHub-hosted Ubuntu runners (Python 3.11 and 3.14), exercising the full suite and synthetic examples (including the new discovery/transport example in this proposed extension). See the workflow status above for the current revision. Earlier v0.1 passed both CI environments. Other platforms are not independently verified. Discovery-extension CI must run on the reviewed revision before claiming CI success.
 
 ## Repository layout
 

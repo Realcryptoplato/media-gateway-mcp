@@ -41,7 +41,8 @@ jobs:
           python -m pip check
       - name: Run unit and MCP stdio integration tests
         run: python -m unittest discover -s tests -v
-      - name: Run both synthetic examples
+      - name: Run synthetic examples and fixture discovery
         run: |
           python examples/demo_client.py
           python examples/demo_client.py --motion
+          python examples/discovery_client.py
